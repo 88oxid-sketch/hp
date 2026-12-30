@@ -38,21 +38,21 @@ inline float dot3(V3 a, V3 b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; 
 inline V3 norm(V3 a) { float l = std::max(std::sqrt(dot3(a, a)), 1e-9f); return {a[0] / l, a[1] / l, a[2] / l}; }
 inline V3 cross(V3 a, V3 b) { return {a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]}; }
 
-enum { SKIN, FOREHEAD, NOSE, CHEEK, LIPS, CHIN, EYELID, NECK, ZONES };
+enum { SKIN, FOREHEAD, NOSE, CHEEK, LIPS, CHIN, EYELID, NECK, EAR, ZONES };
 //                        комірка борозна пора радіус крок витяг. кут
 struct Style { float cell, furrow, pore, radius, spacing, stretch, angle; };
 inline const Style STYLE[ZONES] = {
     {.55f, .035f, .06f, .11f, .85f, 1.3f, 0},  {.6f, .035f, .075f, .12f, .8f, 1.8f, 0},
     {.45f, .012f, .13f, .17f, .75f, 1.f, 0},   {.55f, .03f, .09f, .13f, .9f, 1.6f, 45},
     {.7f, .09f, 0, .1f, 1.f, 3.5f, 90},        {.5f, .03f, .1f, .13f, .7f, 1.1f, 0},
-    {.35f, .03f, .012f, .07f, .9f, 2.2f, 0},   {.9f, .055f, .03f, .1f, 1.2f, 2.4f, 0}};
+    {.35f, .03f, .012f, .07f, .9f, 2.2f, 0},   {.9f, .055f, .03f, .1f, 1.2f, 2.4f, 0},   {.4f, .012f, .025f, .08f, .9f, 1.2f, 0}};
 
 // Анатомічна система координат у мм. Точки: око зліва на екрані, око справа, ніс, рот, підборіддя
 struct Face {
-    V3 o, r, u, f, eyeA, eyeB, mouth, chin;
+    V3 o, r, u, f, eyeA, eyeB, mouth, chin, earA, earB;
     float mm = 1, skinRed = .15f;
     V3 local(V3 p) const { V3 d = sub(p, o); return {dot3(d, r) * mm, dot3(d, u) * mm, dot3(d, f) * mm}; }
-    void build(const V3 pt[5]) {
+    void build(const V3 pt[7]) {
         o = pt[2];
         V3 e = sub(pt[1], pt[0]);
         float iod = std::max(std::sqrt(dot3(e, e)), 1e-9f);
@@ -65,6 +65,7 @@ struct Face {
         f = cross(r, u);
         eyeA = local(pt[0]); eyeB = local(pt[1]);
         eyeA[0] *= .7f; eyeB[0] *= .7f;                 // від кутика до центру ока mouth = local(pt[3]); chin = local(pt[4]);
+        earA = local(pt[5]); earB = local(pt[6]);
     }
 };
 
@@ -85,8 +86,9 @@ inline void zoneWeights(const Face& F, V3 p, float red, float w[ZONES]) {
     w[CHIN] = blob({F.chin[0], F.chin[1] + 8, F.chin[2] - 5}, 30, 22, 30);
     w[NECK] = smooth(F.chin[1] - 4, F.chin[1] - 20, p[1]);
     w[CHEEK] = std::max(blob({-45, 2, -35}, 30, 38, 40), blob({45, 2, -35}, 30, 38, 40));
+    w[EAR] = std::max(blob(F.earA, 20, 36, 26), blob(F.earB, 20, 36, 26));
     float sum = 0;
-    for (int i = 0; i < ZONES; ++i) { if (i != LIPS) w[i] *= 1 - w[LIPS]; sum += w[i]; }
+    for (int i = 0; i < ZONES; ++i) { if (i != LIPS && i != EAR) w[i] *= (1 - w[LIPS]) * (1 - w[EAR]); sum += w[i]; }
     if (sum < 1) w[SKIN] = 1 - sum;
     else for (int i = 0; i < ZONES; ++i) w[i] /= sum;
 }
@@ -152,7 +154,7 @@ inline View renderView(const Mesh& m, const Image& tex, const Cam& cam, const Fa
     v.center = {(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2};
     v.k = (N - 20) / std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], 1e-9f});
     static const float COL[ZONES][3] = {{150,150,150},{230,190,60},{220,70,70},{70,180,90},
-                                        {230,60,200},{60,130,230},{60,210,210},{150,100,220}};
+                                        {230,60,200},{60,130,230},{60,210,210},{150,100,220},{240,130,40}};
     for (size_t i = 0; i < m.tris.size(); ++i) {
         const auto& P = m.pos3[i];
         V3 R[3]; V2 s[3];

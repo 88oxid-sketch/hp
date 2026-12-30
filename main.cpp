@@ -156,7 +156,7 @@ int main() {
     Skin skin;
     Face face{};
     View view;
-    V3 pts[5];
+    V3 pts[7];
     Cam cam;
     bool faceMode = false, flipV = false, redraw = false;
     int clicks = 0, faceRev = -1;
@@ -237,11 +237,11 @@ int main() {
         ImGui::SliderFloat("Вплив albedo", &skin.albedo, 0, 2);
         ImGui::PopItemWidth();
         ImGui::BeginDisabled(!loaded || busy);
-        if (ImGui::Button("Розмітити обличчя (5 точок)", {-1, 0})) {
+        if (ImGui::Button("Розмітити голову (7 точок)", {-1, 0})) {
             faceMode = true; clicks = 0; faceRev = rev; redraw = true;
         }
         ImGui::Checkbox("Flip V у файлі", &flipV);
-        ImGui::BeginDisabled(clicks < 5 || faceRev != rev);
+        ImGui::BeginDisabled(clicks < 7 || faceRev != rev);
         if (ImGui::Button("Експорт displacement", {-1, 44})) {
             auto out = pfd::save_file("Displacement для ZBrush", "displacement16.tif", {"TIFF 16 біт", "*.tif"}).result();
             if (!out.empty()) { status = "Генерація, це довго..."; exportSkin(p, skin, face, flipV, out); }
@@ -260,9 +260,10 @@ int main() {
         ImGui::SetNextWindowSize({ds.x - 340, ds.y});
         ImGui::Begin("view", nullptr, fixed | ImGuiWindowFlags_NoScrollWithMouse);
         if (faceMode && faceRev == rev) {
-            const char* ask[] = {"1/5: зовнішній кутик ока ЗЛІВА на екрані", "2/5: зовнішній кутик ока СПРАВА",
-                                 "3/5: кінчик носа", "4/5: середина між губами", "5/5: низ підборіддя",
-                                 "Зони визначено. Перевірте кольори з різних боків."};
+            const char* ask[] = {"1/7: зовнішній кутик ока ЗЛІВА на екрані", "2/7: зовнішній кутик ока СПРАВА",
+                                 "3/7: кінчик носа", "4/7: середина між губами", "5/7: низ підборіддя",
+                                 "6/7: поверніть модель вбік і клікніть у центр вуха",
+                                 "7/7: центр другого вуха", "Зони визначено. Перевірте кольори з різних боків."};
             ImGui::TextUnformatted(ask[clicks]);
             ImGui::TextDisabled("Перетягування: обертати, колесо: масштаб, права кнопка: зсув, клік: точка");
             const char* names[] = {"Спереду", "Ззаду", "Зліва", "Справа"};
@@ -279,7 +280,7 @@ int main() {
 
             if (redraw) {
                 redraw = false;
-                view = renderView(mesh, source, cam, clicks == 5 ? &face : nullptr);
+                view = renderView(mesh, source, cam, clicks == 7 ? &face : nullptr);
                 upload(tex[2], view.img);
             }
             float side = std::max(100.f, std::min(ds.x - 370, ds.y - 130));
@@ -301,7 +302,7 @@ int main() {
             }
             ImVec2 moved = ImGui::GetMouseDragDelta(0, 0.f);
             bool click = hovered && ImGui::IsMouseReleased(0) && std::fabs(moved.x) + std::fabs(moved.y) < 6;
-            if (click && clicks < 5) {
+            if (click && clicks < 7) {
                 int x = std::clamp(int((io.MousePos.x - o.x) * px), 0, view.img.w - 1);
                 int y = std::clamp(int((io.MousePos.y - o.y) * px), 0, view.img.h - 1);
                 size_t g = (size_t)y * view.img.w + x;
@@ -311,7 +312,7 @@ int main() {
                         size_t c = g >= 90 ? g - 90 : g;
                         face.skinRed = view.red[view.hit[c] ? c : g];
                     }
-                    if (++clicks == 5) face.build(pts);
+                    if (++clicks == 7) face.build(pts);
                     redraw = true;
                 }
             }
