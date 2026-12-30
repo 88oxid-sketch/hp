@@ -27,6 +27,7 @@ struct Edge  { V2 a, b, in; int island = 0, mate = -1; };      // UV-шов
 struct Mesh {
     std::vector<std::array<V2, 3>> tris;   // UV, v перевернуто (0 = верх)
     std::vector<int> island;               // номер острова (з 1)
+    std::vector<std::array<std::array<float, 3>, 3>> pos3;
     std::vector<Edge> edges;
     std::vector<std::vector<int>> islandTris, islandEdges;
     int seams = 0;
@@ -88,6 +89,7 @@ inline Mesh loadObj(const std::string& path) {
         if (!id[r]) { id[r] = (int)m.islandTris.size() + 1; m.islandTris.emplace_back(); }
         m.island.push_back(id[r]);
         m.islandTris[id[r] - 1].push_back(i);
+        m.pos3.push_back({P[F[i][0].first], P[F[i][1].first], P[F[i][2].first]});
         m.tris.push_back({T[F[i][0].second], T[F[i][1].second], T[F[i][2].second]});
     }
     m.islandEdges.resize(m.islandTris.size());
