@@ -1,10 +1,11 @@
 #pragma once
 #include "highpass.hpp"
+#include "analyze.hpp"
 #include <cstdio>
 
 struct Skin {
     int male = 1;
-    float age = 30, pores = 1, furrows = 1, albedo = 1;
+    float age = 30, pores = 1, furrows = 1, albedo = 1, analysis = 1;
 };
 constexpr float RANGE = .3f;                            // мм: повний діапазон висоти ±RANGE
 
@@ -94,7 +95,8 @@ inline void zoneWeights(const Face& F, V3 p, float red, float w[ZONES]) {
 }
 
 // Висота мікрорельєфу (мм) одного типу шкіри в точці p
-inline float micro(V3 p, int zone, const Skin& s) {
+// dir/coh: напрямок ліній з текстури та впевненість у ньому (0..1)
+inline float micro(V3 p, int zone, const Skin& s, V3 dir, float coh) {
     const Style& z = STYLE[zone];
     float a = std::clamp((s.age - 20) / 60.f, -.2f, 1.f);
     float f1, f2, rnd = 0, warp[3];
@@ -107,15 +109,31 @@ inline float micro(V3 p, int zone, const Skin& s) {
     float ang = z.angle * .0174533f;
     float tx = std::cos(ang), ty = std::sin(ang) * (p[0] < 0 ? 1.f : -1.f);
     if (zone == LIPS) { tx = 0; ty = 1; }
-    float along = (warp[0] * tx + warp[1] * ty) * (1 / (z.stretch * (1 + .3f * std::max(a, 0.f))) - 1);
-    float e3[3] = {warp[0] + tx * along, warp[1] + ty * along, warp[2]};
-    float furrow = 0;
-    for (int o = 0; o < 2; ++o) {
-        float k = z.cell * (1 + .4f * a) * (o ? .45f : 1.f);
-        float q[3] = {e3[0] / k, e3[1] / k, e3[2] / k};
-        worley(q, 1 + o, f1, f2, rnd);
-        float e = std::clamp(1 - (f2 - f1) / .22f, 0.f, 1.f);
-        furrow += e * e * (o ? .4f : 1.f);
+    auto lines = [&](V3 T, float stretch) {             // клітини, витягнуті вздовж T
+        float along = (warp[0] * T[0] + warp[1] * T[1] + warp[2] * T[2]) * (1 / stretch - 1);
+        float sum = 0;
+        for (int o = 0; o < 2; ++o) {
+            float k = z.cell * (1 + .4f * a) * (o ? .45f : 1.f);
+            float q[3] = {(warp[0] + T[0] * along) / k, (warp[1] + T[1] * along) / k, (warp[2] + T[2] * along) / k};
+            worley(q, 1 + o, f1, f2, rnd);
+            float e = std::clamp(1 - (f2 - f1) / .22f, 0.f, 1.f);
+            sum += e * e * (o ? .4f : 1.f);
+        }
+        return sum;
+    };
+    const float stretch = z.stretch * (1 + .3f * std::max(a, 0.f));
+    float furrow = coh < .99f ? lines({tx, ty, 0}, stretch) * (1 - coh) : 0;
+    if (coh > .01f) {
+        // мішаємо кілька фіксованих напрямків: так візерунок не "закручується"
+        static const V3 D[6] = {{1,0,0},{0,1,0},{0,0,1},{.707f,.707f,0},{.707f,-.707f,0},{0,.707f,.707f}};
+        float wd[6], total = 0, sum = 0;
+        for (int i = 0; i < 6; ++i) { wd[i] = std::pow(std::fabs(dot3(dir, D[i])), 12.f); total += wd[i]; }
+        float used = 0;
+        for (int i = 0; i < 6; ++i) {
+            float k = wd[i] / std::max(total, 1e-9f);
+            if (k > .1f) { sum += k * lines(D[i], std::max(stretch, 2.2f)); used += k; }
+        }
+        if (used > 0) furrow += coh * sum / used;
     }
     float q[3] = {warp[0] / z.spacing, warp[1] / z.spacing, warp[2] / z.spacing};
     worley(q, 7, f1, f2, rnd);
@@ -217,6 +235,7 @@ inline Maps skinMaps(const Mesh& m, const Image& detail, const Image& tex, const
     const int S = detail.w;
     Maps out{S, std::vector<float>((size_t)S * S, 0), 0};
     std::vector<uint8_t> done((size_t)S * S, 0);
+    const Analysis an = analyze(tex);
     double area3 = 0, areaPx = 0;
     for (size_t i = 0; i < m.tris.size(); ++i) {
         if (i % 256 == 0) progress = float(i) / m.tris.size();
@@ -229,6 +248,11 @@ inline Maps skinMaps(const Mesh& m, const Image& detail, const Image& tex, const
         for (int k = 0; k < 3; ++k) { u[k] = P[1][k] - P[0][k]; v[k] = P[2][k] - P[0][k]; }
         float cx = u[1] * v[2] - u[2] * v[1], cy = u[2] * v[0] - u[0] * v[2], cz = u[0] * v[1] - u[1] * v[0];
         area3 += std::sqrt(cx * cx + cy * cy + cz * cz); areaPx += std::fabs(det);
+        V3 dx, dy;                                       // 3D-зсув на піксель UV
+        for (int k = 0; k < 3; ++k) {
+            dx[k] = (u[k] * (c.y - a.y) - v[k] * (b.y - a.y)) / det;
+            dy[k] = (v[k] * (b.x - a.x) - u[k] * (c.x - a.x)) / det;
+        }
         int x0 = std::max(0, (int)std::min({a.x, b.x, c.x})), x1 = std::min(S - 1, (int)std::max({a.x, b.x, c.x}));
         int y0 = std::max(0, (int)std::min({a.y, b.y, c.y})), y1 = std::min(S - 1, (int)std::max({a.y, b.y, c.y}));
         #pragma omp parallel for if ((y1 - y0) > 32)
@@ -244,7 +268,18 @@ inline Maps skinMaps(const Mesh& m, const Image& detail, const Image& tex, const
                 float col[3], w[ZONES], h = 0;
                 sample(tex, {x + .5f, y + .5f}, S, col);
                 zoneWeights(face, p, redness(col), w);
-                for (int z = 0; z < ZONES; ++z) if (w[z] > .01f) h += w[z] * micro(p, z, s);
+                const float uu = (x + .5f) / S, vv = (y + .5f) / S;
+                float jxx = an.at(an.xx, uu, vv), jyy = an.at(an.yy, uu, vv), jxy = an.at(an.xy, uu, vv);
+                float theta = .5f * std::atan2(2 * jxy, jxx - jyy) + 1.5708f;   // уздовж лінії
+                float ox = std::cos(theta) / tex.w, oy = std::sin(theta) / tex.h;
+                V3 dir = norm({dx[0] * ox + dy[0] * oy, dx[1] * ox + dy[1] * oy, dx[2] * ox + dy[2] * oy});
+                float coh = std::sqrt((jxx - jyy) * (jxx - jyy) + 4 * jxy * jxy) / (jxx + jyy + 1e-6f);
+                coh = smooth(.15f, .6f, coh) * std::clamp(s.analysis, 0.f, 1.f);
+                for (int z = 0; z < ZONES; ++z) if (w[z] > .01f) h += w[z] * micro(p, z, s, dir, coh);
+                // фактура з фото підсилює рельєф, гладкі ділянки лишаються гладшими
+                float tex_k = std::clamp(std::sqrt(an.at(an.detail, uu, vv)) / an.meanDetail, .6f, 1.5f);
+                h *= 1 + (tex_k - 1) * s.analysis;
+                h -= an.at(an.pore, uu, vv) * .05f * s.pores * s.analysis * (1 - w[LIPS]); // реальні пори
                 float tone = (detail.px[g * 3] - 128) / 127.f;
                 h += tone * .12f * s.albedo;
                 if (!hair.px.empty()) {                 // волоски випуклі; на губах не шукаємо

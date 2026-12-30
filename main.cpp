@@ -240,6 +240,7 @@ int main() {
         ImGui::SliderFloat("Пори", &skin.pores, 0, 3);
         ImGui::SliderFloat("Борозенки", &skin.furrows, 0, 3);
         ImGui::SliderFloat("Вплив albedo", &skin.albedo, 0, 2);
+        ImGui::SliderFloat("Аналіз фото", &skin.analysis, 0, 1);
         ImGui::PopItemWidth();
         ImGui::BeginDisabled(!loaded || busy);
         if (ImGui::Button("Розмітити голову (7 точок)", {-1, 0})) {
