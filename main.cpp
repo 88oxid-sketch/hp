@@ -45,7 +45,7 @@ static void load(const std::string& path) {
     } catch (const std::exception& e) { status = e.what(); }
 }
 
-// out порожній: рахуємо превʼю; інакше повний експорт у файл
+// out порожній: рахуємо прев'ю; інакше повний експорт у файл
 static void start(Params p, int previewSize, std::string out) {
     if (worker.joinable()) worker.join();
     busy = true; progress = 0;
@@ -69,7 +69,7 @@ static void start(Params p, int previewSize, std::string out) {
                         for (int i = 0; i < 3; ++i) original.px[((size_t)y * p.size + x) * 3 + i] = (uint8_t)c[i];
                     }
                 ready = true;
-                workerMsg = "Превʼю готове";
+                workerMsg = "Прев'ю готове";
             } else {
                 std::string ext = std::filesystem::u8path(out).extension().u8string();
                 int ok = (ext == ".tga" || ext == ".TGA")
@@ -77,7 +77,7 @@ static void start(Params p, int previewSize, std::string out) {
                     : stbi_write_png(out.c_str(), r.w, r.h, 3, r.px.data(), r.w * 3);
                 workerMsg = ok ? "Збережено: " + out : "Не вдалося записати файл";
             }
-        } catch (const std::bad_alloc&) { workerMsg = "Недостатньо оперативної памʼяті"; }
+        } catch (const std::bad_alloc&) { workerMsg = "Недостатньо оперативної пам'яті"; }
           catch (const std::exception& e) { workerMsg = e.what(); }
         busy = false;
     });
@@ -103,7 +103,7 @@ static void exportSkin(Params p, Skin s, Face face, bool flipV, std::string out)
             std::snprintf(info, sizeof info, "Збережено. 1 px = %.3f мм%s", m.mmPerPx,
                           m.mmPerPx > .12f ? " (замало для дрібних пор)" : "");
             workerMsg = ok ? info : "Не вдалося записати файл";
-        } catch (const std::bad_alloc&) { workerMsg = "Недостатньо оперативної памʼяті"; }
+        } catch (const std::bad_alloc&) { workerMsg = "Недостатньо оперативної пам'яті"; }
           catch (const std::exception& e) { workerMsg = e.what(); }
         busy = false;
     });
@@ -157,7 +157,8 @@ int main() {
     Face face{};
     View view;
     V3 pts[5];
-    bool faceMode = false, flipV = false;
+    Cam cam;
+    bool faceMode = false, flipV = false, redraw = false;
     int clicks = 0, faceRev = -1;
     Params p;
     int sizeSel = 0, prevSel = 0;
@@ -214,7 +215,7 @@ int main() {
         dirty |= ImGui::SliderFloat("Загальна сила", &p.strength, .25f, 4, "%.2f");
         dirty |= ImGui::Checkbox("Чорно-білий", &p.mono);
         ImGui::SeparatorText("Перегляд");
-        dirty |= ImGui::Combo("Превʼю", &prevSel, "1024\0002048\0");
+        dirty |= ImGui::Combo("Прев'ю", &prevSel, "1024\0002048\0");
         ImGui::PopItemWidth();
         ImGui::Checkbox("Показувати UV-шви", &seams);
         ImGui::Checkbox("Показати оригінал (або Space)", &showSource);
@@ -236,10 +237,9 @@ int main() {
         ImGui::SliderFloat("Вплив albedo", &skin.albedo, 0, 2);
         ImGui::PopItemWidth();
         ImGui::BeginDisabled(!loaded || busy);
-        bool redraw = ImGui::Checkbox("Модель догори дриґом", &face.flipY);
-        redraw |= ImGui::Checkbox("Видно потилицю", &face.back);
-        if (ImGui::Button("Розмітити обличчя (5 точок)", {-1, 0})) { redraw = true; faceMode = true; }
-        if (redraw) { clicks = 0; faceRev = rev; view = renderView(mesh, source, face.flipY, face.back, nullptr); upload(tex[2], view.img); }
+        if (ImGui::Button("Розмітити обличчя (5 точок)", {-1, 0})) {
+            faceMode = true; clicks = 0; faceRev = rev; redraw = true;
+        }
         ImGui::Checkbox("Flip V у файлі", &flipV);
         ImGui::BeginDisabled(clicks < 5 || faceRev != rev);
         if (ImGui::Button("Експорт displacement", {-1, 44})) {
@@ -253,36 +253,74 @@ int main() {
         ImGui::TextWrapped("%s", status.c_str());
         ImGui::End();
 
-        // Перераховуємо превʼю, коли повзунок відпущено
+        // Перераховуємо прев'ю, коли повзунок відпущено
         if (dirty && loaded && !busy && !ImGui::IsAnyItemActive()) { dirty = false; start(p, prevSize, ""); }
 
         ImGui::SetNextWindowPos({340, 0});
         ImGui::SetNextWindowSize({ds.x - 340, ds.y});
         ImGui::Begin("view", nullptr, fixed | ImGuiWindowFlags_NoScrollWithMouse);
         if (faceMode && faceRev == rev) {
-            const char* ask[] = {"1/5: зіниця ока ЗЛІВА на екрані", "2/5: зіниця ока СПРАВА на екрані",
+            const char* ask[] = {"1/5: зовнішній кутик ока ЗЛІВА на екрані", "2/5: зовнішній кутик ока СПРАВА",
                                  "3/5: кінчик носа", "4/5: середина між губами", "5/5: низ підборіддя",
-                                 "Зони визначено. Перевірте кольори; за потреби розмітьте знову."};
+                                 "Зони визначено. Перевірте кольори з різних боків."};
             ImGui::TextUnformatted(ask[clicks]);
-            float side = std::max(100.f, std::min(ds.x - 340, ds.y) - 70);
-            ImGui::Image((ImTextureID)(intptr_t)tex[2], {side, side});
-            if (clicks < 5 && ImGui::IsItemClicked()) {
-                ImVec2 o = ImGui::GetItemRectMin();
-                int x = std::clamp(int((io.MousePos.x - o.x) / side * view.img.w), 0, view.img.w - 1);
-                int y = std::clamp(int((io.MousePos.y - o.y) / side * view.img.h), 0, view.img.h - 1);
+            ImGui::TextDisabled("Перетягування: обертати, колесо: масштаб, права кнопка: зсув, клік: точка");
+            const char* names[] = {"Спереду", "Ззаду", "Зліва", "Справа"};
+            const float yaws[] = {0, 3.14159f, 1.5708f, -1.5708f};
+            for (int i = 0; i < 4; ++i) {
+                if (ImGui::Button(names[i])) { cam = Cam{}; cam.yaw = yaws[i]; redraw = true; }
+                ImGui::SameLine();
+            }
+            if (ImGui::Button("Перевернути")) { cam.pitch += 3.14159f; redraw = true; }
+            ImGui::SameLine();
+            ImGui::BeginDisabled(clicks == 0);
+            if (ImGui::Button("Крок назад")) { --clicks; redraw = true; }
+            ImGui::EndDisabled();
+
+            if (redraw) {
+                redraw = false;
+                view = renderView(mesh, source, cam, clicks == 5 ? &face : nullptr);
+                upload(tex[2], view.img);
+            }
+            float side = std::max(100.f, std::min(ds.x - 370, ds.y - 130));
+            ImVec2 o = ImGui::GetCursorScreenPos();
+            ImGui::InvisibleButton("model", {side, side},
+                                   ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+            bool hovered = ImGui::IsItemHovered(), active = ImGui::IsItemActive();
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddImage((ImTextureID)(intptr_t)tex[2], o, {o.x + side, o.y + side});
+            const float px = view.img.w / side;             // екран -> пікселі вигляду
+            ImVec2 d = io.MouseDelta;
+            if (active && (d.x != 0 || d.y != 0)) {
+                if (ImGui::IsMouseDragging(0)) { cam.yaw += d.x * .01f; cam.pitch += d.y * .01f; redraw = true; }
+                if (ImGui::IsMouseDragging(1)) { cam.panX += d.x * px; cam.panY += d.y * px; redraw = true; }
+            }
+            if (hovered && io.MouseWheel != 0) {
+                cam.zoom = std::clamp(cam.zoom * std::pow(1.15f, io.MouseWheel), .3f, 12.f);
+                redraw = true;
+            }
+            ImVec2 moved = ImGui::GetMouseDragDelta(0, 0.f);
+            bool click = hovered && ImGui::IsMouseReleased(0) && std::fabs(moved.x) + std::fabs(moved.y) < 6;
+            if (click && clicks < 5) {
+                int x = std::clamp(int((io.MousePos.x - o.x) * px), 0, view.img.w - 1);
+                int y = std::clamp(int((io.MousePos.y - o.y) * px), 0, view.img.h - 1);
                 size_t g = (size_t)y * view.img.w + x;
                 if (view.hit[g]) {
                     pts[clicks] = view.pos[g];
-                    if (clicks == 2) {                  // еталон кольору шкіри: щока
+                    if (clicks == 2) {                      // еталон кольору шкіри: щока
                         size_t c = g >= 90 ? g - 90 : g;
                         face.skinRed = view.red[view.hit[c] ? c : g];
                     }
-                    if (++clicks == 5) {
-                        face.build(pts);
-                        view = renderView(mesh, source, face.flipY, face.back, &face);
-                        upload(tex[2], view.img);
-                    }
+                    if (++clicks == 5) face.build(pts);
+                    redraw = true;
                 }
+            }
+            for (int i = 0; i < clicks; ++i) {              // поставлені точки
+                V2 q = view.project(pts[i]);
+                ImVec2 c{o.x + q.x / px, o.y + q.y / px};
+                if (c.x < o.x || c.y < o.y || c.x > o.x + side || c.y > o.y + side) continue;
+                dl->AddCircleFilled(c, 5, IM_COL32(255, 176, 46, 255));
+                dl->AddText({c.x + 8, c.y - 10}, IM_COL32_WHITE, std::to_string(i + 1).c_str());
             }
         } else if (hasPreview) {
             if (ImGui::IsWindowHovered()) {
@@ -300,7 +338,7 @@ int main() {
                     dl->AddLine({o.x + e.a.x * side, o.y + e.a.y * side}, {o.x + e.b.x * side, o.y + e.b.y * side},
                                 e.mate >= 0 ? IM_COL32(255, 176, 46, 200) : IM_COL32(235, 80, 110, 200));
         } else
-            ImGui::TextDisabled("Тут зʼявиться превʼю. Колесо: масштаб, перетягування: переміщення.");
+            ImGui::TextDisabled("Тут з'явиться прев'ю. Колесо: масштаб, перетягування: переміщення.");
         ImGui::End();
 
         ImGui::Render();

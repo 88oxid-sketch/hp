@@ -47,31 +47,24 @@ inline const Style STYLE[ZONES] = {
     {.7f, .09f, 0, .1f, 1.f, 3.5f, 90},        {.5f, .03f, .1f, .13f, .7f, 1.1f, 0},
     {.35f, .03f, .012f, .07f, .9f, 2.2f, 0},   {.9f, .055f, .03f, .1f, 1.2f, 2.4f, 0}};
 
-// Поворот моделі так, щоб обличчя дивилось на +Z, а Y був угору
-inline V3 orient(V3 p, bool flipY, bool back) {
-    if (flipY) { p[0] = -p[0]; p[1] = -p[1]; }
-    if (back)  { p[0] = -p[0]; p[2] = -p[2]; }
-    return p;
-}
-
 // Анатомічна система координат у мм. Точки: око зліва на екрані, око справа, ніс, рот, підборіддя
 struct Face {
     V3 o, r, u, f, eyeA, eyeB, mouth, chin;
     float mm = 1, skinRed = .15f;
-    bool flipY = false, back = false;
     V3 local(V3 p) const { V3 d = sub(p, o); return {dot3(d, r) * mm, dot3(d, u) * mm, dot3(d, f) * mm}; }
     void build(const V3 pt[5]) {
         o = pt[2];
         V3 e = sub(pt[1], pt[0]);
         float iod = std::max(std::sqrt(dot3(e, e)), 1e-9f);
-        mm = 63 / iod;                                  // відстань між зіницями ≈ 63 мм
+        mm = 90 / iod;                  // між зовнішніми кутиками очей ≈ 90 мм
         r = norm(e);
         V3 mid{(pt[0][0] + pt[1][0]) / 2, (pt[0][1] + pt[1][1]) / 2, (pt[0][2] + pt[1][2]) / 2};
         V3 up = sub(mid, pt[4]);
         float k = dot3(up, r);
         u = norm({up[0] - r[0] * k, up[1] - r[1] * k, up[2] - r[2] * k});
         f = cross(r, u);
-        eyeA = local(pt[0]); eyeB = local(pt[1]); mouth = local(pt[3]); chin = local(pt[4]);
+        eyeA = local(pt[0]); eyeB = local(pt[1]);
+        eyeA[0] *= .7f; eyeB[0] *= .7f;                 // від кутика до центру ока mouth = local(pt[3]); chin = local(pt[4]);
     }
 };
 
@@ -129,30 +122,46 @@ inline float micro(V3 p, int zone, const Skin& s) {
            - std::exp(-d * d * d * d) * z.pore * (s.male ? 1.25f : 1.f) * s.pores;
 }
 
-// Фронтальний вигляд моделі: для вибору точок і перевірки зон
-struct View { Image img; std::vector<V3> pos; std::vector<uint8_t> hit; std::vector<float> red; };
-inline View renderView(const Mesh& m, const Image& tex, bool flipY, bool back, const Face* zones) {
+// Камера: обертання, масштаб і зсув (ортографічна проєкція)
+struct Cam {
+    float yaw = 0, pitch = 0, zoom = 1, panX = 0, panY = 0;
+    V3 rotate(V3 p) const {
+        float x = p[0] * std::cos(yaw) + p[2] * std::sin(yaw);
+        float z = -p[0] * std::sin(yaw) + p[2] * std::cos(yaw);
+        return {x, p[1] * std::cos(pitch) - z * std::sin(pitch), p[1] * std::sin(pitch) + z * std::cos(pitch)};
+    }
+};
+
+struct View {
+    Image img; std::vector<V3> pos; std::vector<uint8_t> hit; std::vector<float> red;
+    Cam cam; V3 center{}; float k = 1;
+    V2 project(V3 p) const {                            // точка моделі -> піксель вигляду
+        V3 q = cam.rotate(sub(p, center));
+        return {img.w / 2 + q[0] * k * cam.zoom + cam.panX, img.h / 2 - q[1] * k * cam.zoom + cam.panY};
+    }
+};
+inline View renderView(const Mesh& m, const Image& tex, const Cam& cam, const Face* zones) {
     const int N = 768;
     View v{{N, N, std::vector<uint8_t>((size_t)N * N * 3, 30)}, std::vector<V3>((size_t)N * N),
            std::vector<uint8_t>((size_t)N * N, 0), std::vector<float>((size_t)N * N, 0)};
     std::vector<float> depth((size_t)N * N, -1e30f);
     V3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
-    for (auto& t : m.pos3) for (auto& p : t) {
-        V3 q = orient(p, flipY, back);
-        for (int c = 0; c < 3; ++c) { lo[c] = std::min(lo[c], q[c]); hi[c] = std::max(hi[c], q[c]); }
-    }
-    float k = (N - 20) / std::max({hi[0] - lo[0], hi[1] - lo[1], 1e-9f});
+    for (auto& t : m.pos3) for (auto& p : t)
+        for (int c = 0; c < 3; ++c) { lo[c] = std::min(lo[c], p[c]); hi[c] = std::max(hi[c], p[c]); }
+    v.cam = cam;
+    v.center = {(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2};
+    v.k = (N - 20) / std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], 1e-9f});
     static const float COL[ZONES][3] = {{150,150,150},{230,190,60},{220,70,70},{70,180,90},
                                         {230,60,200},{60,130,230},{60,210,210},{150,100,220}};
     for (size_t i = 0; i < m.tris.size(); ++i) {
-        V3 P[3]; V2 s[3];
-        for (int j = 0; j < 3; ++j) {
-            P[j] = orient(m.pos3[i][j], flipY, back);
-            s[j] = {N / 2 + (P[j][0] - (lo[0] + hi[0]) / 2) * k, N / 2 - (P[j][1] - (lo[1] + hi[1]) / 2) * k};
-        }
+        const auto& P = m.pos3[i];
+        V3 R[3]; V2 s[3];
+        for (int j = 0; j < 3; ++j) { R[j] = cam.rotate(sub(P[j], v.center)); s[j] = v.project(P[j]); }
         float det = (s[1].x - s[0].x) * (s[2].y - s[0].y) - (s[1].y - s[0].y) * (s[2].x - s[0].x);
         if (std::fabs(det) < 1e-9f) continue;
-        float light = .35f + .65f * std::fabs(norm(cross(sub(P[1], P[0]), sub(P[2], P[0])))[2]);
+        float nz = norm(cross(sub(R[1], R[0]), sub(R[2], R[0])))[2];
+        bool front = nz > 0;                            // виворіт темний і не клікається
+        float light = front ? .35f + .65f * nz : .12f;
         for (int y = std::max(0, (int)std::min({s[0].y, s[1].y, s[2].y})); y <= std::min(N - 1, (int)std::max({s[0].y, s[1].y, s[2].y})); ++y)
             for (int x = std::max(0, (int)std::min({s[0].x, s[1].x, s[2].x})); x <= std::min(N - 1, (int)std::max({s[0].x, s[1].x, s[2].x})); ++x) {
                 float px = x + .5f - s[0].x, py = y + .5f - s[0].y;
@@ -162,8 +171,9 @@ inline View renderView(const Mesh& m, const Image& tex, bool flipY, bool back, c
                 V3 p;
                 for (int j = 0; j < 3; ++j) p[j] = P[0][j] + (P[1][j] - P[0][j]) * b + (P[2][j] - P[0][j]) * c;
                 size_t g = (size_t)y * N + x;
-                if (p[2] <= depth[g]) continue;
-                depth[g] = p[2]; v.pos[g] = p; v.hit[g] = 1;
+                float z = R[0][2] + (R[1][2] - R[0][2]) * b + (R[2][2] - R[0][2]) * c;
+                if (z <= depth[g]) continue;
+                depth[g] = z; v.pos[g] = p; v.hit[g] = front;
                 V2 t = m.tris[i][0] + (m.tris[i][1] - m.tris[i][0]) * b + (m.tris[i][2] - m.tris[i][0]) * c;
                 float col[3];
                 sample(tex, t, 1, col);
@@ -212,7 +222,7 @@ inline Maps skinMaps(const Mesh& m, const Image& detail, const Image& tex, const
         float det = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
         if (std::fabs(det) < 1e-9f) continue;
         V3 P[3];
-        for (int k = 0; k < 3; ++k) P[k] = face.local(orient(m.pos3[i][k], face.flipY, face.back));
+        for (int k = 0; k < 3; ++k) P[k] = face.local(m.pos3[i][k]);
         float u[3], v[3];
         for (int k = 0; k < 3; ++k) { u[k] = P[1][k] - P[0][k]; v[k] = P[2][k] - P[0][k]; }
         float cx = u[1] * v[2] - u[2] * v[1], cy = u[2] * v[0] - u[0] * v[2], cz = u[0] * v[1] - u[1] * v[0];
