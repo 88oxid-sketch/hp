@@ -18,6 +18,7 @@ static std::string objName, texName, status = "Перетягніть у вік�
 static std::atomic<bool> busy{false}, ready{false};
 static std::atomic<float> progress{0};
 static bool dirty = true;
+static int rev = 0;          // змінюється після кожного завантаження
 static std::thread worker;
 static std::string workerMsg;
 
@@ -38,6 +39,7 @@ static void load(const std::string& path) {
             stbi_image_free(d);
             texName = name;
         }
+        ++rev;
         status = "Завантажено: " + name;
         dirty = true;
     } catch (const std::exception& e) { status = e.what(); }
@@ -81,49 +83,26 @@ static void start(Params p, int previewSize, std::string out) {
     });
 }
 
-static void exportSkin(Params p, Skin s, std::string dir) {
+static void exportSkin(Params p, Skin s, Face face, bool flipV, std::string out) {
     if (worker.joinable()) worker.join();
     busy = true; progress = 0;
     p.mono = true;
-    worker = std::thread([p, s, dir] {
+    worker = std::thread([=] {
         try {
-            auto root = std::filesystem::u8path(dir);
-            auto file = [&](const char* n) { return (root / n).u8string(); };
             Image hp = highPass(source, mesh, p, progress);
-            bool ok = stbi_write_png(file("albedo_highpass.png").c_str(), hp.w, hp.h, 3, hp.px.data(), hp.w * 3) != 0;
-            Maps m = skinMaps(mesh, hp, s, p.dilation, progress);
+            Maps m = skinMaps(mesh, hp, source, face, s, p.dilation, progress);
             hp.px = {};
             const int S = m.size;
-            const size_t N = (size_t)S * S;
-            {
-                std::vector<uint16_t> d(N);
-                for (size_t i = 0; i < N; ++i)
-                    d[i] = (uint16_t)std::clamp(32768 + m.h[i] / RANGE * 32767, 0.f, 65535.f);
-                ok &= writeTiff16(root / "displacement16.tif", S, S, d);
-            }
-            std::vector<uint8_t> g(N);
-            auto gray = [&](const char* n) { ok &= stbi_write_png(file(n).c_str(), S, S, 1, g.data(), S) != 0; };
-            for (size_t i = 0; i < N; ++i) g[i] = u8(255 + std::min(m.h[i], 0.f) / .12f * 255);
-            gray("cavity.png");
-            g = std::move(m.pore); gray("pores_mask.png");
-            g = std::move(m.furrow); gray("furrows_mask.png");
-            std::vector<uint8_t> n(N * 3);
+            std::vector<uint16_t> d((size_t)S * S);
             for (int y = 0; y < S; ++y)
-                for (int x = 0; x < S; ++x) {
-                    size_t i = (size_t)y * S + x;
-                    float k = .5f / m.mmPerPx;
-                    float dx = (m.h[x < S - 1 ? i + 1 : i] - m.h[x ? i - 1 : i]) * k;
-                    float dy = (m.h[y < S - 1 ? i + S : i] - m.h[y ? i - S : i]) * k;
-                    float l = std::sqrt(dx * dx + dy * dy + 1);
-                    n[i * 3] = u8(127.5f - dx / l * 127.5f);
-                    n[i * 3 + 1] = u8(127.5f + dy / l * 127.5f);
-                    n[i * 3 + 2] = u8(127.5f + 127.5f / l);
-                }
-            ok &= stbi_write_png(file("normal.png").c_str(), S, S, 3, n.data(), S * 3) != 0;
+                for (int x = 0; x < S; ++x)
+                    d[(size_t)(flipV ? S - 1 - y : y) * S + x] =
+                        (uint16_t)std::clamp(32768 + m.h[(size_t)y * S + x] / RANGE * 32767, 0.f, 65535.f);
+            bool ok = writeTiff16(std::filesystem::u8path(out), S, S, d);
             char info[160];
-            std::snprintf(info, sizeof info, "Карти збережено. 1 px = %.3f мм%s", m.mmPerPx,
+            std::snprintf(info, sizeof info, "Збережено. 1 px = %.3f мм%s", m.mmPerPx,
                           m.mmPerPx > .12f ? " (замало для дрібних пор)" : "");
-            workerMsg = ok ? info : "Не вдалося записати деякі файли";
+            workerMsg = ok ? info : "Не вдалося записати файл";
         } catch (const std::bad_alloc&) { workerMsg = "Недостатньо оперативної памʼяті"; }
           catch (const std::exception& e) { workerMsg = e.what(); }
         busy = false;
@@ -175,7 +154,11 @@ int main() {
     GLuint tex[3];
     glGenTextures(3, tex);
     Skin skin;
-    bool showSwatch = false;
+    Face face{};
+    View view;
+    V3 pts[5];
+    bool faceMode = false, flipV = false;
+    int clicks = 0, faceRev = -1;
     Params p;
     int sizeSel = 0, prevSel = 0;
     bool seams = true, showSource = false, hasPreview = false;
@@ -244,27 +227,28 @@ int main() {
             if (!out.empty()) { status = "Експорт..."; start(p, prevSize, out); }
         }
         ImGui::EndDisabled();
-        ImGui::SeparatorText("Мікрорельєф шкіри");
+        ImGui::SeparatorText("Шкіра для ZBrush");
         ImGui::PushItemWidth(150);
-        bool changed = ImGui::Combo("Стать", &skin.male, "Жіноча\0Чоловіча\0");
-        changed |= ImGui::SliderFloat("Вік", &skin.age, 10, 90, "%.0f");
-        changed |= ImGui::SliderFloat("Пори", &skin.pores, 0, 3);
-        changed |= ImGui::SliderFloat("Борозенки", &skin.furrows, 0, 3);
+        ImGui::Combo("Стать", &skin.male, "Жіноча\0Чоловіча\0");
+        ImGui::SliderFloat("Вік", &skin.age, 10, 90, "%.0f");
+        ImGui::SliderFloat("Пори", &skin.pores, 0, 3);
+        ImGui::SliderFloat("Борозенки", &skin.furrows, 0, 3);
         ImGui::SliderFloat("Вплив albedo", &skin.albedo, 0, 2);
-        ImGui::InputFloat("Габарит, мм", &skin.sizeMm, 10, 100, "%.0f");
-        skin.sizeMm = std::max(skin.sizeMm, 1.f);
         ImGui::PopItemWidth();
-        if (ImGui::Button("Зразок 10×10 мм", {-1, 0}) || (changed && showSwatch)) {
-            upload(tex[2], swatch(skin));
-            showSwatch = true;
-        }
-        if (showSwatch && ImGui::Button("Повернутися до карти", {-1, 0})) showSwatch = false;
         ImGui::BeginDisabled(!loaded || busy);
-        if (ImGui::Button("Експорт карт для ZBrush", {-1, 44})) {
-            auto dir = pfd::select_folder("Папка для карт").result();
-            if (!dir.empty()) { status = "Генерація карт, це довго..."; exportSkin(p, skin, dir); }
+        bool redraw = ImGui::Checkbox("Модель догори дриґом", &face.flipY);
+        redraw |= ImGui::Checkbox("Видно потилицю", &face.back);
+        if (ImGui::Button("Розмітити обличчя (5 точок)", {-1, 0})) { redraw = true; faceMode = true; }
+        if (redraw) { clicks = 0; faceRev = rev; view = renderView(mesh, source, face.flipY, face.back, nullptr); upload(tex[2], view.img); }
+        ImGui::Checkbox("Flip V у файлі", &flipV);
+        ImGui::BeginDisabled(clicks < 5 || faceRev != rev);
+        if (ImGui::Button("Експорт displacement", {-1, 44})) {
+            auto out = pfd::save_file("Displacement для ZBrush", "displacement16.tif", {"TIFF 16 біт", "*.tif"}).result();
+            if (!out.empty()) { status = "Генерація, це довго..."; exportSkin(p, skin, face, flipV, out); }
         }
         ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        if (faceMode && ImGui::Button("Повернутися до high-pass", {-1, 0})) faceMode = false;
         if (busy) ImGui::ProgressBar(progress, {-1, 0});
         ImGui::TextWrapped("%s", status.c_str());
         ImGui::End();
@@ -275,9 +259,31 @@ int main() {
         ImGui::SetNextWindowPos({340, 0});
         ImGui::SetNextWindowSize({ds.x - 340, ds.y});
         ImGui::Begin("view", nullptr, fixed | ImGuiWindowFlags_NoScrollWithMouse);
-        if (showSwatch) {
-            float side = std::max(100.f, std::min(ds.x - 340, ds.y) - 40);
+        if (faceMode && faceRev == rev) {
+            const char* ask[] = {"1/5: зіниця ока ЗЛІВА на екрані", "2/5: зіниця ока СПРАВА на екрані",
+                                 "3/5: кінчик носа", "4/5: середина між губами", "5/5: низ підборіддя",
+                                 "Зони визначено. Перевірте кольори; за потреби розмітьте знову."};
+            ImGui::TextUnformatted(ask[clicks]);
+            float side = std::max(100.f, std::min(ds.x - 340, ds.y) - 70);
             ImGui::Image((ImTextureID)(intptr_t)tex[2], {side, side});
+            if (clicks < 5 && ImGui::IsItemClicked()) {
+                ImVec2 o = ImGui::GetItemRectMin();
+                int x = std::clamp(int((io.MousePos.x - o.x) / side * view.img.w), 0, view.img.w - 1);
+                int y = std::clamp(int((io.MousePos.y - o.y) / side * view.img.h), 0, view.img.h - 1);
+                size_t g = (size_t)y * view.img.w + x;
+                if (view.hit[g]) {
+                    pts[clicks] = view.pos[g];
+                    if (clicks == 2) {                  // еталон кольору шкіри: щока
+                        size_t c = g >= 90 ? g - 90 : g;
+                        face.skinRed = view.red[view.hit[c] ? c : g];
+                    }
+                    if (++clicks == 5) {
+                        face.build(pts);
+                        view = renderView(mesh, source, face.flipY, face.back, &face);
+                        upload(tex[2], view.img);
+                    }
+                }
+            }
         } else if (hasPreview) {
             if (ImGui::IsWindowHovered()) {
                 zoom = std::clamp(zoom * std::pow(1.15f, io.MouseWheel), .2f, 32.f);

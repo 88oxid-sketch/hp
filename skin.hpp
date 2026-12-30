@@ -4,11 +4,9 @@
 
 struct Skin {
     int male = 1;
-    float age = 30, sizeMm = 250;                       // найбільший габарит моделі
-    float pores = 1, furrows = 1, albedo = 1;
+    float age = 30, pores = 1, furrows = 1, albedo = 1;
 };
 constexpr float RANGE = .3f;                            // мм: повний діапазон висоти ±RANGE
-struct Micro { float h, pore, furrow; };
 
 inline uint32_t hsh(int x, int y, int z, int s) {
     uint32_t h = x * 374761393u + y * 668265263u + z * 2147483647u + s * 1274126177u;
@@ -29,53 +27,157 @@ inline void worley(const float p[3], int seed, float& f1, float& f2, float& rnd)
         else f2 = std::min(f2, d);
     }
 }
-// p — точка на поверхні в мм. Стать і вік змінюють розмір, глибину й витягнутість
-inline Micro micro(const float p[3], const Skin& s) {
+inline float smooth(float a, float b, float x) {
+    float t = std::clamp((x - a) / (b - a), 0.f, 1.f);
+    return t * t * (3 - 2 * t);
+}
+inline uint8_t u8(float v) { return (uint8_t)std::clamp(v + .5f, 0.f, 255.f); }
+using V3 = std::array<float, 3>;
+inline V3 sub(V3 a, V3 b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
+inline float dot3(V3 a, V3 b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+inline V3 norm(V3 a) { float l = std::max(std::sqrt(dot3(a, a)), 1e-9f); return {a[0] / l, a[1] / l, a[2] / l}; }
+inline V3 cross(V3 a, V3 b) { return {a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]}; }
+
+enum { SKIN, FOREHEAD, NOSE, CHEEK, LIPS, CHIN, EYELID, NECK, ZONES };
+//                        комірка борозна пора радіус крок витяг. кут
+struct Style { float cell, furrow, pore, radius, spacing, stretch, angle; };
+inline const Style STYLE[ZONES] = {
+    {.55f, .035f, .06f, .11f, .85f, 1.3f, 0},  {.6f, .035f, .075f, .12f, .8f, 1.8f, 0},
+    {.45f, .012f, .13f, .17f, .75f, 1.f, 0},   {.55f, .03f, .09f, .13f, .9f, 1.6f, 45},
+    {.7f, .09f, 0, .1f, 1.f, 3.5f, 90},        {.5f, .03f, .1f, .13f, .7f, 1.1f, 0},
+    {.35f, .03f, .012f, .07f, .9f, 2.2f, 0},   {.9f, .055f, .03f, .1f, 1.2f, 2.4f, 0}};
+
+// Поворот моделі так, щоб обличчя дивилось на +Z, а Y був угору
+inline V3 orient(V3 p, bool flipY, bool back) {
+    if (flipY) { p[0] = -p[0]; p[1] = -p[1]; }
+    if (back)  { p[0] = -p[0]; p[2] = -p[2]; }
+    return p;
+}
+
+// Анатомічна система координат у мм. Точки: око зліва на екрані, око справа, ніс, рот, підборіддя
+struct Face {
+    V3 o, r, u, f, eyeA, eyeB, mouth, chin;
+    float mm = 1, skinRed = .15f;
+    bool flipY = false, back = false;
+    V3 local(V3 p) const { V3 d = sub(p, o); return {dot3(d, r) * mm, dot3(d, u) * mm, dot3(d, f) * mm}; }
+    void build(const V3 pt[5]) {
+        o = pt[2];
+        V3 e = sub(pt[1], pt[0]);
+        float iod = std::max(std::sqrt(dot3(e, e)), 1e-9f);
+        mm = 63 / iod;                                  // відстань між зіницями ≈ 63 мм
+        r = norm(e);
+        V3 mid{(pt[0][0] + pt[1][0]) / 2, (pt[0][1] + pt[1][1]) / 2, (pt[0][2] + pt[1][2]) / 2};
+        V3 up = sub(mid, pt[4]);
+        float k = dot3(up, r);
+        u = norm({up[0] - r[0] * k, up[1] - r[1] * k, up[2] - r[2] * k});
+        f = cross(r, u);
+        eyeA = local(pt[0]); eyeB = local(pt[1]); mouth = local(pt[3]); chin = local(pt[4]);
+    }
+};
+
+inline float redness(const float c[3]) { return (c[0] - c[1]) / (c[0] + c[1] + 1); }
+
+// Вага кожної зони в точці p (мм). Губи уточнюються за кольором текстури
+inline void zoneWeights(const Face& F, V3 p, float red, float w[ZONES]) {
+    auto blob = [&](V3 c, float x, float y, float z) {
+        float a = (p[0] - c[0]) / x, b = (p[1] - c[1]) / y, d = (p[2] - c[2]) / z;
+        return smooth(1.3f, .7f, std::sqrt(a * a + b * b + d * d));
+    };
+    float ey = (F.eyeA[1] + F.eyeB[1]) / 2;
+    for (int i = 0; i < ZONES; ++i) w[i] = 0;
+    w[LIPS] = blob(F.mouth, 28, 13, 22) * std::clamp((red - F.skinRed) / .04f + .3f, 0.f, 1.f);
+    w[NOSE] = blob({0, ey * .35f, -12}, 19, std::max(ey * .75f, 15.f), 24);
+    w[EYELID] = std::max(blob(F.eyeA, 22, 15, 25), blob(F.eyeB, 22, 15, 25));
+    w[FOREHEAD] = smooth(ey + 14, ey + 28, p[1]) * smooth(ey + 90, ey + 65, p[1]) * smooth(-95, -60, p[2]);
+    w[CHIN] = blob({F.chin[0], F.chin[1] + 8, F.chin[2] - 5}, 30, 22, 30);
+    w[NECK] = smooth(F.chin[1] - 4, F.chin[1] - 20, p[1]);
+    w[CHEEK] = std::max(blob({-45, 2, -35}, 30, 38, 40), blob({45, 2, -35}, 30, 38, 40));
+    float sum = 0;
+    for (int i = 0; i < ZONES; ++i) { if (i != LIPS) w[i] *= 1 - w[LIPS]; sum += w[i]; }
+    if (sum < 1) w[SKIN] = 1 - sum;
+    else for (int i = 0; i < ZONES; ++i) w[i] /= sum;
+}
+
+// Висота мікрорельєфу (мм) одного типу шкіри в точці p
+inline float micro(V3 p, int zone, const Skin& s) {
+    const Style& z = STYLE[zone];
     float a = std::clamp((s.age - 20) / 60.f, -.2f, 1.f);
-    float cell = .55f * (1 + .5f * a), stretch = 1.15f + .9f * std::max(a, 0.f);
     float f1, f2, rnd = 0, warp[3];
-    for (int i = 0; i < 3; ++i) {                       // органічне викривлення
+    for (int i = 0; i < 3; ++i) {
         float q[3] = {p[0] / 1.7f, p[1] / 1.7f, p[2] / 1.7f};
         worley(q, 11 + i, f1, f2, rnd);
         warp[i] = p[i] + (f1 - .5f) * .35f;
     }
+    // напрямок борозенок дзеркальний для лівої та правої половин
+    float ang = z.angle * .0174533f;
+    float tx = std::cos(ang), ty = std::sin(ang) * (p[0] < 0 ? 1.f : -1.f);
+    if (zone == LIPS) { tx = 0; ty = 1; }
+    float along = (warp[0] * tx + warp[1] * ty) * (1 / (z.stretch * (1 + .3f * std::max(a, 0.f))) - 1);
+    float e3[3] = {warp[0] + tx * along, warp[1] + ty * along, warp[2]};
     float furrow = 0;
-    for (int o = 0; o < 2; ++o) {                       // первинні та вторинні борозенки
-        float k = cell * (o ? .45f : 1.f);
-        float q[3] = {warp[0] / k, warp[1] * stretch / k, warp[2] / k};
+    for (int o = 0; o < 2; ++o) {
+        float k = z.cell * (1 + .4f * a) * (o ? .45f : 1.f);
+        float q[3] = {e3[0] / k, e3[1] / k, e3[2] / k};
         worley(q, 1 + o, f1, f2, rnd);
         float e = std::clamp(1 - (f2 - f1) / .22f, 0.f, 1.f);
         furrow += e * e * (o ? .4f : 1.f);
     }
-    float spacing = .85f, radius = (s.male ? .14f : .10f) * (1 + .3f * a);
-    float q[3] = {warp[0] / spacing, warp[1] / spacing, warp[2] / spacing};
+    float q[3] = {warp[0] / z.spacing, warp[1] / z.spacing, warp[2] / z.spacing};
     worley(q, 7, f1, f2, rnd);
-    float d = f1 * spacing / (radius * (.6f + .8f * rnd));
-    float pore = std::exp(-d * d * d * d);
-    float h = -furrow * .035f * (1 + a) * s.furrows - pore * (s.male ? .085f : .055f) * s.pores;
-    return {h, pore, std::min(furrow, 1.f)};
+    float d = f1 * z.spacing / (z.radius * (s.male ? 1.15f : 1.f) * (1 + .3f * a) * (.6f + .8f * rnd));
+    return -furrow * z.furrow * (1 + a) * s.furrows
+           - std::exp(-d * d * d * d) * z.pore * (s.male ? 1.25f : 1.f) * s.pores;
 }
 
-inline uint8_t u8(float v) { return (uint8_t)std::clamp(v + .5f, 0.f, 255.f); }
-
-inline Image swatch(const Skin& s) {                    // зразок 10×10 мм з боковим світлом
-    const int N = 512;
-    std::vector<float> H((size_t)N * N);
-    #pragma omp parallel for
-    for (int y = 0; y < N; ++y)
-        for (int x = 0; x < N; ++x) {
-            float p[3] = {x * 10.f / N, -y * 10.f / N, 0};
-            H[(size_t)y * N + x] = micro(p, s).h;
+// Фронтальний вигляд моделі: для вибору точок і перевірки зон
+struct View { Image img; std::vector<V3> pos; std::vector<uint8_t> hit; std::vector<float> red; };
+inline View renderView(const Mesh& m, const Image& tex, bool flipY, bool back, const Face* zones) {
+    const int N = 768;
+    View v{{N, N, std::vector<uint8_t>((size_t)N * N * 3, 30)}, std::vector<V3>((size_t)N * N),
+           std::vector<uint8_t>((size_t)N * N, 0), std::vector<float>((size_t)N * N, 0)};
+    std::vector<float> depth((size_t)N * N, -1e30f);
+    V3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+    for (auto& t : m.pos3) for (auto& p : t) {
+        V3 q = orient(p, flipY, back);
+        for (int c = 0; c < 3; ++c) { lo[c] = std::min(lo[c], q[c]); hi[c] = std::max(hi[c], q[c]); }
+    }
+    float k = (N - 20) / std::max({hi[0] - lo[0], hi[1] - lo[1], 1e-9f});
+    static const float COL[ZONES][3] = {{150,150,150},{230,190,60},{220,70,70},{70,180,90},
+                                        {230,60,200},{60,130,230},{60,210,210},{150,100,220}};
+    for (size_t i = 0; i < m.tris.size(); ++i) {
+        V3 P[3]; V2 s[3];
+        for (int j = 0; j < 3; ++j) {
+            P[j] = orient(m.pos3[i][j], flipY, back);
+            s[j] = {N / 2 + (P[j][0] - (lo[0] + hi[0]) / 2) * k, N / 2 - (P[j][1] - (lo[1] + hi[1]) / 2) * k};
         }
-    Image im{N, N, std::vector<uint8_t>((size_t)N * N * 3)};
-    for (int y = 0; y < N; ++y)
-        for (int x = 0; x < N; ++x) {
-            size_t i = (size_t)y * N + x;
-            float dx = (H[i] - H[x ? i - 1 : i]) * N / 10, dy = (H[i] - H[y ? i - N : i]) * N / 10;
-            uint8_t v = u8(150 - 110 * (dx + dy));
-            im.px[i * 3] = v; im.px[i * 3 + 1] = u8(v * .8f); im.px[i * 3 + 2] = u8(v * .7f);
-        }
-    return im;
+        float det = (s[1].x - s[0].x) * (s[2].y - s[0].y) - (s[1].y - s[0].y) * (s[2].x - s[0].x);
+        if (std::fabs(det) < 1e-9f) continue;
+        float light = .35f + .65f * std::fabs(norm(cross(sub(P[1], P[0]), sub(P[2], P[0])))[2]);
+        for (int y = std::max(0, (int)std::min({s[0].y, s[1].y, s[2].y})); y <= std::min(N - 1, (int)std::max({s[0].y, s[1].y, s[2].y})); ++y)
+            for (int x = std::max(0, (int)std::min({s[0].x, s[1].x, s[2].x})); x <= std::min(N - 1, (int)std::max({s[0].x, s[1].x, s[2].x})); ++x) {
+                float px = x + .5f - s[0].x, py = y + .5f - s[0].y;
+                float b = (px * (s[2].y - s[0].y) - py * (s[2].x - s[0].x)) / det;
+                float c = (py * (s[1].x - s[0].x) - px * (s[1].y - s[0].y)) / det;
+                if (b < -.001f || c < -.001f || b + c > 1.001f) continue;
+                V3 p;
+                for (int j = 0; j < 3; ++j) p[j] = P[0][j] + (P[1][j] - P[0][j]) * b + (P[2][j] - P[0][j]) * c;
+                size_t g = (size_t)y * N + x;
+                if (p[2] <= depth[g]) continue;
+                depth[g] = p[2]; v.pos[g] = p; v.hit[g] = 1;
+                V2 t = m.tris[i][0] + (m.tris[i][1] - m.tris[i][0]) * b + (m.tris[i][2] - m.tris[i][0]) * c;
+                float col[3];
+                sample(tex, t, 1, col);
+                v.red[g] = redness(col);
+                if (zones) {
+                    float w[ZONES], mix[3] = {0, 0, 0};
+                    zoneWeights(*zones, zones->local(p), v.red[g], w);
+                    for (int z = 0; z < ZONES; ++z) for (int j = 0; j < 3; ++j) mix[j] += w[z] * COL[z][j];
+                    for (int j = 0; j < 3; ++j) col[j] = col[j] * .45f + mix[j] * .55f;
+                }
+                for (int j = 0; j < 3; ++j) v.img.px[g * 3 + j] = u8(col[j] * light);
+            }
+    }
+    return v;
 }
 
 // Нестиснений TIFF, 1 канал, 16 біт
@@ -94,19 +196,14 @@ inline bool writeTiff16(const std::filesystem::path& path, int w, int h, const s
     return (bool)f;
 }
 
-struct Maps { int size; std::vector<float> h; std::vector<uint8_t> pore, furrow; float mmPerPx; };
+struct Maps { int size; std::vector<float> h; float mmPerPx; };
 
 // detail — карта high-pass з albedo (моно), вона додає зморшки й плями конкретної людини
-inline Maps skinMaps(const Mesh& m, const Image& detail, const Skin& s, int dilation,
+inline Maps skinMaps(const Mesh& m, const Image& detail, const Image& tex, const Face& face,
+                     const Skin& s, int dilation,
                      std::atomic<float>& progress) {
     const int S = detail.w;
-    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
-    for (auto& t : m.pos3) for (auto& v : t)
-        for (int c = 0; c < 3; ++c) { lo[c] = std::min(lo[c], v[c]); hi[c] = std::max(hi[c], v[c]); }
-    float mm = s.sizeMm / std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], 1e-9f});
-
-    Maps out{S, std::vector<float>((size_t)S * S, 0), std::vector<uint8_t>((size_t)S * S, 0),
-             std::vector<uint8_t>((size_t)S * S, 0), 0};
+    Maps out{S, std::vector<float>((size_t)S * S, 0), 0};
     std::vector<uint8_t> done((size_t)S * S, 0);
     double area3 = 0, areaPx = 0;
     for (size_t i = 0; i < m.tris.size(); ++i) {
@@ -114,9 +211,10 @@ inline Maps skinMaps(const Mesh& m, const Image& detail, const Skin& s, int dila
         V2 a = m.tris[i][0] * (float)S, b = m.tris[i][1] * (float)S, c = m.tris[i][2] * (float)S;
         float det = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
         if (std::fabs(det) < 1e-9f) continue;
-        auto& P = m.pos3[i];
+        V3 P[3];
+        for (int k = 0; k < 3; ++k) P[k] = face.local(orient(m.pos3[i][k], face.flipY, face.back));
         float u[3], v[3];
-        for (int k = 0; k < 3; ++k) { u[k] = (P[1][k] - P[0][k]) * mm; v[k] = (P[2][k] - P[0][k]) * mm; }
+        for (int k = 0; k < 3; ++k) { u[k] = P[1][k] - P[0][k]; v[k] = P[2][k] - P[0][k]; }
         float cx = u[1] * v[2] - u[2] * v[1], cy = u[2] * v[0] - u[0] * v[2], cz = u[0] * v[1] - u[1] * v[0];
         area3 += std::sqrt(cx * cx + cy * cy + cz * cz); areaPx += std::fabs(det);
         int x0 = std::max(0, (int)std::min({a.x, b.x, c.x})), x1 = std::min(S - 1, (int)std::max({a.x, b.x, c.x}));
@@ -128,13 +226,15 @@ inline Maps skinMaps(const Mesh& m, const Image& detail, const Skin& s, int dila
                 float s1 = (px * (c.y - a.y) - py * (c.x - a.x)) / det;
                 float s2 = (py * (b.x - a.x) - px * (b.y - a.y)) / det;
                 if (s1 < -.02f || s2 < -.02f || s1 + s2 > 1.02f) continue;
-                float p[3];
-                for (int k = 0; k < 3; ++k) p[k] = (P[0][k] + (P[1][k] - P[0][k]) * s1 + (P[2][k] - P[0][k]) * s2) * mm;
-                Micro q = micro(p, s);
+                V3 p;
+                for (int k = 0; k < 3; ++k) p[k] = P[0][k] + (P[1][k] - P[0][k]) * s1 + (P[2][k] - P[0][k]) * s2;
                 size_t g = (size_t)y * S + x;
-                float tone = (detail.px[g * 3] - 128) / 127.f;      // темне = заглиблення
-                out.h[g] = q.h + tone * .12f * s.albedo;
-                out.pore[g] = u8(q.pore * 255); out.furrow[g] = u8(q.furrow * 255);
+                float col[3], w[ZONES], h = 0;
+                sample(tex, {x + .5f, y + .5f}, S, col);
+                zoneWeights(face, p, redness(col), w);
+                for (int z = 0; z < ZONES; ++z) if (w[z] > .01f) h += w[z] * micro(p, z, s);
+                float tone = (detail.px[g * 3] - 128) / 127.f;
+                out.h[g] = h + tone * .12f * s.albedo;
                 done[g] = 1;
             }
     }
@@ -155,7 +255,7 @@ inline Maps skinMaps(const Mesh& m, const Image& detail, const Skin& s, int dila
             for (long long o : nb) {
                 long long n = (long long)g + o;
                 if (n >= 0 && n < (long long)done.size() && done[n] == 1) {
-                    out.h[g] = out.h[n]; out.pore[g] = out.pore[n]; out.furrow[g] = out.furrow[n];
+                    out.h[g] = out.h[n];
                     break;
                 }
             }
