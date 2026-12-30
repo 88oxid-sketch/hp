@@ -50,6 +50,7 @@ static void start(Params p, int previewSize, std::string out) {
     if (out.empty()) {
         float k = (float)previewSize / p.size;
         p.radius *= k;
+        p.fineRadius *= k;
         p.dilation = (int)std::ceil(p.dilation * k);
         p.size = previewSize;
     }
@@ -164,9 +165,19 @@ int main() {
         ImGui::PushItemWidth(170);
         dirty |= ImGui::Combo("Роздільність", &sizeSel, "8K (8192)\00016K (16384)\0");
         p.size = sizeSel ? 16384 : 8192;
-        dirty |= ImGui::SliderFloat("Дистанція, px", &p.radius, 2, 512, "%.0f", ImGuiSliderFlags_Logarithmic);
+        if (ImGui::Button("Пресет: шкіра", {-1, 0})) {
+            float k = p.size / 8192.f;
+            p.fineRadius = 8 * k; p.radius = 64 * k;
+            p.fineGain = 1.2f; p.midGain = .6f; p.limit = 32; p.strength = 1; p.mono = true;
+            dirty = true;
+        }
+        dirty |= ImGui::SliderFloat("Пори, px", &p.fineRadius, 2, 64, "%.0f", ImGuiSliderFlags_Logarithmic);
+        dirty |= ImGui::SliderFloat("Сила пор", &p.fineGain, 0, 3, "%.2f");
+        dirty |= ImGui::SliderFloat("Середні, px", &p.radius, 8, 512, "%.0f", ImGuiSliderFlags_Logarithmic);
+        dirty |= ImGui::SliderFloat("Сила середніх", &p.midGain, 0, 3, "%.2f");
+        dirty |= ImGui::SliderFloat("Межа плям", &p.limit, 8, 127, "%.0f");
         dirty |= ImGui::SliderInt("Dilation, px", &p.dilation, 0, 128);
-        dirty |= ImGui::SliderFloat("Сила", &p.strength, .25f, 4, "%.2f");
+        dirty |= ImGui::SliderFloat("Загальна сила", &p.strength, .25f, 4, "%.2f");
         dirty |= ImGui::Checkbox("Чорно-білий", &p.mono);
         ImGui::SeparatorText("Перегляд");
         dirty |= ImGui::Combo("Превʼю", &prevSel, "1024\0002048\0");

@@ -128,7 +128,10 @@ inline Mesh loadObj(const std::string& path) {
 
 struct Params {
     int size = 8192;
-    float radius = 32;      // пікселі вихідної карти
+    float radius = 64;      // середні деталі, пікселі вихідної карти
+    float fineRadius = 8;   // дрібні деталі (пори)
+    float fineGain = 1.2f, midGain = .6f;
+    float limit = 32;       // мʼяка межа для різких плям (родимки, брови)
     int dilation = 16;
     float strength = 1;
     bool mono = true;
@@ -201,6 +204,7 @@ inline Image highPass(const Image& src, const Mesh& m, const Params& p, std::ato
     Image out{S, S, std::vector<uint8_t>((size_t)S * S * 3, 128)};
     std::vector<uint8_t> best((size_t)S * S, 255);     // відстань dilation
     const int r = std::max(1, (int)std::lround(p.radius / 2));
+    const int rf = std::clamp((int)std::lround(p.fineRadius / 2), 1, r);
     const int M = std::max(3 * r, p.dilation) + 2;
 
     for (int k = 1; k <= (int)m.islandTris.size(); ++k) {
@@ -281,7 +285,7 @@ inline Image highPass(const Image& src, const Mesh& m, const Params& p, std::ato
                 pos[(size_t)y * w + x] = q;
             }
 
-        std::vector<float> a(N), t(N);
+        std::vector<float> a(N), b(N), t(N);
         std::vector<uint8_t> mine(N, 0);                  // які пікселі пише цей острів
         for (int y = std::max(0, -Y); y < std::min(h, S - Y); ++y)
             for (int x = std::max(0, -X); x < std::min(w, S - X); ++x) {
@@ -302,14 +306,18 @@ inline Image highPass(const Image& src, const Mesh& m, const Params& p, std::ato
             };
             #pragma omp parallel for
             for (long long i = 0; i < (long long)N; ++i) a[i] = value(i);
-            blur(a, t, w, h, r);
+            b = a;
+            blur(a, t, w, h, r);       // великий масштаб
+            blur(b, t, w, h, rf);      // дрібний масштаб
             #pragma omp parallel for
             for (int y = 0; y < h; ++y)
                 for (int x = 0; x < w; ++x) {
                     size_t i = (size_t)y * w + x;
                     if (!mine[i]) continue;
                     size_t g = (size_t)(Y + y) * S + X + x;
-                    uint8_t v = (uint8_t)std::clamp((value(i) - a[i]) * p.strength + 128.5f, 0.f, 255.f);
+                    float fine = (value(i) - b[i]) * p.fineGain, mid = (b[i] - a[i]) * p.midGain;
+                    float detail = p.limit * std::tanh((fine + mid) * p.strength / p.limit);
+                    uint8_t v = (uint8_t)std::clamp(detail + 128.5f, 0.f, 255.f);
                     if (p.mono) out.px[g * 3] = out.px[g * 3 + 1] = out.px[g * 3 + 2] = v;
                     else out.px[g * 3 + ch] = v;
                 }
