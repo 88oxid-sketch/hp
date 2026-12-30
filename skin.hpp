@@ -212,7 +212,7 @@ struct Maps { int size; std::vector<float> h; float mmPerPx; };
 
 // detail — карта high-pass з albedo (моно), вона додає зморшки й плями конкретної людини
 inline Maps skinMaps(const Mesh& m, const Image& detail, const Image& tex, const Face& face,
-                     const Skin& s, int dilation,
+                     const Skin& s, int dilation, const Image& hair, float hairMm,
                      std::atomic<float>& progress) {
     const int S = detail.w;
     Maps out{S, std::vector<float>((size_t)S * S, 0), 0};
@@ -246,7 +246,14 @@ inline Maps skinMaps(const Mesh& m, const Image& detail, const Image& tex, const
                 zoneWeights(face, p, redness(col), w);
                 for (int z = 0; z < ZONES; ++z) if (w[z] > .01f) h += w[z] * micro(p, z, s);
                 float tone = (detail.px[g * 3] - 128) / 127.f;
-                out.h[g] = h + tone * .12f * s.albedo;
+                h += tone * .12f * s.albedo;
+                if (!hair.px.empty()) {                 // волоски випуклі; на губах не шукаємо
+                    float m3[3];
+                    sample(hair, {x + .5f, y + .5f}, S, m3);
+                    float k = m3[0] / 255 * (1 - w[LIPS]);
+                    h += (hairMm - h) * k;
+                }
+                out.h[g] = h;
                 done[g] = 1;
             }
     }

@@ -11,6 +11,7 @@
 #include <portable-file-dialogs.h>
 #include <thread>
 #include "skin.hpp"
+#include "hair.hpp"
 
 static Mesh mesh;
 static Image source, preview, original;
@@ -83,14 +84,15 @@ static void start(Params p, int previewSize, std::string out) {
     });
 }
 
-static void exportSkin(Params p, Skin s, Face face, bool flipV, std::string out) {
+static void exportSkin(Params p, Skin s, Face face, Hair hair, bool flipV, std::string out) {
     if (worker.joinable()) worker.join();
     busy = true; progress = 0;
     p.mono = true;
     worker = std::thread([=] {
         try {
             Image hp = highPass(source, mesh, p, progress);
-            Maps m = skinMaps(mesh, hp, source, face, s, p.dilation, progress);
+            Image mask = hair.on ? hairMask(source, hair) : Image{};
+            Maps m = skinMaps(mesh, hp, source, face, s, p.dilation, mask, .08f * hair.height, progress);
             hp.px = {};
             const int S = m.size;
             std::vector<uint16_t> d((size_t)S * S);
@@ -158,6 +160,9 @@ int main() {
     View view;
     V3 pts[7];
     Cam cam;
+    Hair hair;
+    Image tinted;
+    bool showHair = false;
     bool faceMode = false, flipV = false, redraw = false;
     int clicks = 0, faceRev = -1;
     Params p;
@@ -238,13 +243,31 @@ int main() {
         ImGui::PopItemWidth();
         ImGui::BeginDisabled(!loaded || busy);
         if (ImGui::Button("Розмітити голову (7 точок)", {-1, 0})) {
-            faceMode = true; clicks = 0; faceRev = rev; redraw = true;
+            faceMode = true; clicks = 0; faceRev = rev; redraw = true; showHair = false;
         }
+        ImGui::SeparatorText("Волоски");
+        ImGui::PushItemWidth(150);
+        ImGui::Checkbox("Видавлювати волоски", &hair.on);
+        ImGui::Checkbox("Світлі / сиві", &hair.light);
+        ImGui::SliderInt("Товщина, px", &hair.width, 1, 8);
+        ImGui::SliderFloat("Поріг", &hair.sens, 4, 60, "%.0f");
+        ImGui::SliderFloat("Мін. довжина", &hair.minLen, 4, 80, "%.0f");
+        ImGui::SliderFloat("Висота", &hair.height, 0, 3);
+        ImGui::PopItemWidth();
+        if (ImGui::Button("Показати волоски на моделі", {-1, 0})) {
+            if (faceRev != rev) { clicks = 0; faceRev = rev; }
+            tinted = source;
+            Image mask = hairMask(source, hair);
+            for (size_t i = 0; i < mask.px.size(); i += 3)
+                if (mask.px[i]) { tinted.px[i] = 255; tinted.px[i + 1] = 20; tinted.px[i + 2] = 20; }
+            faceMode = true; showHair = true; redraw = true;
+        }
+        if (showHair && ImGui::Button("Сховати волоски", {-1, 0})) { showHair = false; redraw = true; }
         ImGui::Checkbox("Flip V у файлі", &flipV);
         ImGui::BeginDisabled(clicks < 7 || faceRev != rev);
         if (ImGui::Button("Експорт displacement", {-1, 44})) {
             auto out = pfd::save_file("Displacement для ZBrush", "displacement16.tif", {"TIFF 16 біт", "*.tif"}).result();
-            if (!out.empty()) { status = "Генерація, це довго..."; exportSkin(p, skin, face, flipV, out); }
+            if (!out.empty()) { status = "Генерація, це довго..."; exportSkin(p, skin, face, hair, flipV, out); }
         }
         ImGui::EndDisabled();
         ImGui::EndDisabled();
@@ -280,7 +303,7 @@ int main() {
 
             if (redraw) {
                 redraw = false;
-                view = renderView(mesh, source, cam, clicks == 7 ? &face : nullptr);
+                view = renderView(mesh, showHair ? tinted : source, cam, clicks == 7 && !showHair ? &face : nullptr);
                 upload(tex[2], view.img);
             }
             float side = std::max(100.f, std::min(ds.x - 370, ds.y - 130));
