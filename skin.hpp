@@ -1,11 +1,14 @@
 #pragma once
 #include "highpass.hpp"
 #include "analyze.hpp"
+#include "patch.hpp"
 #include <cstdio>
 
 struct Skin {
     int male = 1;
     float age = 30, pores = 1, furrows = 1, albedo = 1, analysis = 1;
+    Patches patches;                                    // мікрорельєф зі скану (по зонах)
+    float tileMm = 20;                                  // реальний розмір шматка
     float cell = 1.6f, width = 1.6f, plump = 1;       // розмір клітин, ширина борозенок, об'єм
 };
 constexpr float RANGE = .3f;                            // мм: повний діапазон висоти ±RANGE
@@ -281,13 +284,24 @@ inline Maps skinMaps(const Mesh& m, const Image& detail, const Image& tex, const
                 V3 dir = norm({dx[0] * ox + dy[0] * oy, dx[1] * ox + dy[1] * oy, dx[2] * ox + dy[2] * oy});
                 float coh = std::sqrt((jxx - jyy) * (jxx - jyy) + 4 * jxy * jxy) / (jxx + jyy + 1e-6f);
                 coh = smooth(.15f, .6f, coh) * std::clamp(s.analysis, 0.f, 1.f);
-                for (int z = 0; z < ZONES; ++z) if (w[z] > .01f) h += w[z] * micro(p, z, s, dir, coh);
+                float nrm[3] = {cx, cy, cz}, len3 = std::max(std::sqrt(cx * cx + cy * cy + cz * cz), 1e-12f);
+                for (float& c3 : nrm) c3 /= len3;
+                for (int z = 0; z < ZONES; ++z) {
+                    if (w[z] <= .01f) continue;
+                    const Patch* pt = nullptr;
+                    if (s.patches) {
+                        pt = &(*s.patches)[z];
+                        if (pt->v.empty()) pt = &(*s.patches)[SKIN];
+                    }
+                    if (pt && !pt->v.empty()) h += w[z] * triplanar(*pt, p.data(), nrm, pt->mm > 0 ? pt->mm : s.tileMm) * .025f * s.furrows;
+                    else h += w[z] * micro(p, z, s, dir, coh);
+                }
                 // фактура з фото підсилює рельєф, гладкі ділянки лишаються гладшими
                 float tex_k = std::clamp(std::sqrt(an.at(an.detail, uu, vv)) / an.meanDetail, .6f, 1.5f);
                 h *= 1 + (tex_k - 1) * s.analysis;
                 h -= an.at(an.pore, uu, vv) * .025f * s.pores * s.analysis * (1 - w[LIPS]); // реальні пори
                 float tone = (detail.px[g * 3] - 128) / 127.f;
-                h += tone * .12f * s.albedo;
+                h += tone * .35f * s.albedo;
                 if (!hair.px.empty()) {                 // волоски випуклі; на губах не шукаємо
                     float m3[3];
                     sample(hair, {x + .5f, y + .5f}, S, m3);

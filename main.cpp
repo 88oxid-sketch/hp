@@ -12,6 +12,7 @@
 #include <thread>
 #include "skin.hpp"
 #include "hair.hpp"
+#include "auto.hpp"
 
 static Mesh mesh;
 static Image source, preview, original;
@@ -246,6 +247,25 @@ int main() {
         ImGui::SliderFloat("Аналіз фото", &skin.analysis, 0, 1);
         ImGui::PopItemWidth();
         ImGui::BeginDisabled(!loaded || busy);
+        if (ImGui::Button("Патерни зі скану (папка)", {-1, 0})) {
+            auto dir = pfd::select_folder("PNG: skin, forehead, nose, cheek, lips, chin, eyelid, neck, ear").result();
+            if (!dir.empty()) {
+                const char* names[ZONES] = {"skin", "forehead", "nose", "cheek", "lips", "chin", "eyelid", "neck", "ear"};
+                auto set = std::make_shared<std::vector<Patch>>(ZONES);
+                int found = 0;
+                for (int z = 0; z < ZONES; ++z) {
+                    auto f = (std::filesystem::u8path(dir) / (std::string(names[z]) + ".png")).u8string();
+                    int w, h, n;
+                    if (auto* d = stbi_load_16(f.c_str(), &w, &h, &n, 1)) {
+                        if (w > 1 && h > 1) { (*set)[z] = makePatch(d, w, h); ++found; }
+                        stbi_image_free(d);
+                    }
+                }
+                skin.patches = found ? Patches(set) : Patches();
+                status = "Завантажено патернів: " + std::to_string(found);
+            }
+        }
+        if (skin.patches) ImGui::SliderFloat("Шматок, мм", &skin.tileMm, 5, 60, "%.0f");
         if (ImGui::Button("Розмітити голову (7 точок)", {-1, 0})) {
             faceMode = true; clicks = 0; faceRev = rev; redraw = true; showHair = false;
         }
@@ -274,6 +294,29 @@ int main() {
             if (!out.empty()) { status = "Генерація, це довго..."; exportSkin(p, skin, face, hair, flipV, out); }
         }
         ImGui::EndDisabled();
+        if (ImGui::Button("АВТО: готовий результат", {-1, 52})) {
+            if (faceRev != rev) { clicks = 0; faceRev = rev; cam = Cam{}; }
+            bool manual = clicks == 7;                       // ручна розмітка має пріоритет
+            if (manual || autoPoints(mesh, cam, pts)) {
+                face.build(pts);
+                float col[3] = {}, c2[3];
+                for (auto& t : mesh.pos3) for (int k = 0; k < 3; ++k) {   // еталон кольору щоки
+                    V3 q = face.local(t[k]);
+                    if (std::fabs(std::fabs(q[0]) - 45) < 12 && std::fabs(q[1]) < 15 && q[2] > -60) {
+                        sample(source, mesh.tris[&t - mesh.pos3.data()][k], 1, c2);
+                        for (int j = 0; j < 3; ++j) col[j] = c2[j];
+                    }
+                }
+                if (col[0] > 0) face.skinRed = redness(col);
+                clicks = 7; faceMode = true; showHair = false; redraw = true;
+                auto out = pfd::save_file("Зберегти displacement", "displacement16.tif", {"TIFF 16 біт", "*.tif"}).result();
+                if (!out.empty()) {
+                    Skin sk = skin;
+                    if (!sk.patches) sk.patches = autoPatches(mesh, source, face);
+                    status = "Генерація, це довго..."; exportSkin(p, sk, face, hair, flipV, out);
+                }
+            } else status = "Не вдалося знайти обличчя: поверніть модель лицем до себе";
+        }
         ImGui::EndDisabled();
         if (faceMode && ImGui::Button("Повернутися до high-pass", {-1, 0})) faceMode = false;
         if (busy) ImGui::ProgressBar(progress, {-1, 0});
