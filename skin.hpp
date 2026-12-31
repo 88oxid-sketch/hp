@@ -6,6 +6,7 @@
 struct Skin {
     int male = 1;
     float age = 30, pores = 1, furrows = 1, albedo = 1, analysis = 1;
+    float cell = 1.6f, width = 1.6f, plump = 1;       // розмір клітин, ширина борозенок, об'єм
 };
 constexpr float RANGE = .3f;                            // мм: повний діапазон висоти ±RANGE
 
@@ -113,11 +114,13 @@ inline float micro(V3 p, int zone, const Skin& s, V3 dir, float coh) {
         float along = (warp[0] * T[0] + warp[1] * T[1] + warp[2] * T[2]) * (1 / stretch - 1);
         float sum = 0;
         for (int o = 0; o < 2; ++o) {
-            float k = z.cell * (1 + .4f * a) * (o ? .45f : 1.f);
+            float k = z.cell * s.cell * (1 + .4f * a) * (o ? .45f : 1.f);
             float q[3] = {(warp[0] + T[0] * along) / k, (warp[1] + T[1] * along) / k, (warp[2] + T[2] * along) / k};
             worley(q, 1 + o, f1, f2, rnd);
-            float e = std::clamp(1 - (f2 - f1) / .22f, 0.f, 1.f);
-            sum += e * e * (o ? .4f : 1.f);
+            float edge = f2 - f1;                       // 0 на межі клітин
+            float groove = 1 - smooth(0, .22f * s.width, edge);          // м'яка широка борозна
+            float dome = std::sin(1.5708f * std::clamp(edge / .7f, 0.f, 1.f));  // випукла "подушечка"
+            sum += (groove - .7f * s.plump * dome) * (o ? .3f : 1.3f);
         }
         return sum;
     };
@@ -135,11 +138,14 @@ inline float micro(V3 p, int zone, const Skin& s, V3 dir, float coh) {
         }
         if (used > 0) furrow += coh * sum / used;
     }
+    float m3[3] = {warp[0] / 3.2f, warp[1] / 3.2f, warp[2] / 3.2f};   // середні нерівності
+    worley(m3, 23, f1, f2, rnd);
+    float bumps = (.5f - f1) * .035f * s.plump;
     float q[3] = {warp[0] / z.spacing, warp[1] / z.spacing, warp[2] / z.spacing};
     worley(q, 7, f1, f2, rnd);
     float d = f1 * z.spacing / (z.radius * (s.male ? 1.15f : 1.f) * (1 + .3f * a) * (.6f + .8f * rnd));
-    return -furrow * z.furrow * (1 + a) * s.furrows
-           - std::exp(-d * d * d * d) * z.pore * (s.male ? 1.25f : 1.f) * s.pores;
+    return bumps - furrow * z.furrow * (1 + a) * s.furrows
+           - std::exp(-d * d * d * d) * z.pore * (s.male ? 1.25f : 1.f) * s.pores * (.2f + 1.2f * rnd);   // пори різні
 }
 
 // Камера: обертання, масштаб і зсув (ортографічна проєкція)
@@ -279,7 +285,7 @@ inline Maps skinMaps(const Mesh& m, const Image& detail, const Image& tex, const
                 // фактура з фото підсилює рельєф, гладкі ділянки лишаються гладшими
                 float tex_k = std::clamp(std::sqrt(an.at(an.detail, uu, vv)) / an.meanDetail, .6f, 1.5f);
                 h *= 1 + (tex_k - 1) * s.analysis;
-                h -= an.at(an.pore, uu, vv) * .05f * s.pores * s.analysis * (1 - w[LIPS]); // реальні пори
+                h -= an.at(an.pore, uu, vv) * .025f * s.pores * s.analysis * (1 - w[LIPS]); // реальні пори
                 float tone = (detail.px[g * 3] - 128) / 127.f;
                 h += tone * .12f * s.albedo;
                 if (!hair.px.empty()) {                 // волоски випуклі; на губах не шукаємо

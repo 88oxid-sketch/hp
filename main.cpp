@@ -239,6 +239,9 @@ int main() {
         ImGui::SliderFloat("Вік", &skin.age, 10, 90, "%.0f");
         ImGui::SliderFloat("Пори", &skin.pores, 0, 3);
         ImGui::SliderFloat("Борозенки", &skin.furrows, 0, 3);
+        ImGui::SliderFloat("Розмір клітин", &skin.cell, .5f, 3);
+        ImGui::SliderFloat("Ширина борозен", &skin.width, .5f, 3);
+        ImGui::SliderFloat("Об'єм шкіри", &skin.plump, 0, 2.5f);
         ImGui::SliderFloat("Вплив albedo", &skin.albedo, 0, 2);
         ImGui::SliderFloat("Аналіз фото", &skin.analysis, 0, 1);
         ImGui::PopItemWidth();
