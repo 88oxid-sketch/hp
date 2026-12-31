@@ -9,6 +9,7 @@ struct Skin {
     float age = 30, pores = .25f, furrows = .25f, albedo = 1, analysis = 0;
     Patches patches;                                    // мікрорельєф зі скану (по зонах)
     float tileMm = 20;                                  // реальний розмір шматка
+    float foldPx = 140, foldGain = 2;               // складки з фото (px для 4K)
     float cell = 1.2f, width = 1.6f, plump = .2f;       // розмір клітин, ширина борозенок, об'єм
 };
 constexpr float RANGE = .3f;                            // мм: повний діапазон висоти ±RANGE
@@ -347,4 +348,16 @@ inline Maps skinMaps(const Mesh& m, const Image& detail, const Image& tex, const
         front.swap(next);
     }
     return out;
+}
+
+// Середні складки з фото: окремий широкий шар зі своєю глибиною (пори сюди не потрапляють)
+inline void addFolds(Maps& out, const Mesh& m, const Image& tex, Params p, const Skin& s,
+                     std::atomic<float>& progress) {
+    if (s.foldGain <= 0) return;
+    float k = p.size / 4096.f;
+    p.fineRadius = 10 * k; p.radius = std::max(s.foldPx, 20.f) * k;
+    p.fineGain = 0; p.midGain = 1; p.limit = 60; p.strength = 1; p.mono = true;
+    Image f = highPass(tex, m, p, progress);
+    for (size_t i = 0; i < out.h.size(); ++i)
+        out.h[i] += (f.px[i * 3] - 128) / 127.f * .45f * s.foldGain;
 }

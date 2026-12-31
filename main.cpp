@@ -95,6 +95,7 @@ static void exportSkin(Params p, Skin s, Face face, Hair hair, bool flipV, std::
             Image mask = hair.on ? hairMask(source, hair) : Image{};
             Maps m = skinMaps(mesh, hp, source, face, s, p.dilation, mask, .08f * hair.height, progress);
             hp.px = {};
+            addFolds(m, mesh, source, p, s, progress);
             const int S = m.size;
             std::vector<uint16_t> d((size_t)S * S);
             for (int y = 0; y < S; ++y)
@@ -243,6 +244,8 @@ int main() {
         ImGui::SliderFloat("Розмір клітин", &skin.cell, .5f, 3);
         ImGui::SliderFloat("Ширина борозен", &skin.width, .5f, 3);
         ImGui::SliderFloat("Об'єм шкіри", &skin.plump, 0, 2.5f);
+        ImGui::SliderFloat("Радіус складок", &skin.foldPx, 20, 400, "%.0f", ImGuiSliderFlags_Logarithmic);
+        ImGui::SliderFloat("Сила складок", &skin.foldGain, 0, 4);
         ImGui::SliderFloat("Вплив albedo", &skin.albedo, 0, 2);
         ImGui::SliderFloat("Аналіз фото", &skin.analysis, 0, 1);
         ImGui::PopItemWidth();
