@@ -6,10 +6,10 @@
 
 struct Skin {
     int male = 1;
-    float age = 30, pores = 1, furrows = 1, albedo = 1, analysis = 1;
+    float age = 30, pores = .25f, furrows = .25f, albedo = 1, analysis = 0;
     Patches patches;                                    // мікрорельєф зі скану (по зонах)
     float tileMm = 20;                                  // реальний розмір шматка
-    float cell = 1.6f, width = 1.6f, plump = 1;       // розмір клітин, ширина борозенок, об'єм
+    float cell = 1.2f, width = 1.6f, plump = .2f;       // розмір клітин, ширина борозенок, об'єм
 };
 constexpr float RANGE = .3f;                            // мм: повний діапазон висоти ±RANGE
 
@@ -32,6 +32,13 @@ inline void worley(const float p[3], int seed, float& f1, float& f2, float& rnd)
         else f2 = std::min(f2, d);
     }
 }
+// Фіксована фільтрація albedo для рельєфу: не залежить від повзунків High-pass
+inline Params detailParams(Params p) {
+    float k = p.size / 4096.f;
+    p.fineRadius = 6 * k; p.radius = 40 * k;
+    p.fineGain = 1.1f; p.midGain = .9f; p.limit = 90; p.strength = 1; p.mono = true;
+    return p;
+}
 inline float smooth(float a, float b, float x) {
     float t = std::clamp((x - a) / (b - a), 0.f, 1.f);
     return t * t * (3 - 2 * t);
@@ -49,7 +56,7 @@ struct Style { float cell, furrow, pore, radius, spacing, stretch, angle; };
 inline const Style STYLE[ZONES] = {
     {.55f, .035f, .06f, .11f, .85f, 1.3f, 0},  {.6f, .035f, .075f, .12f, .8f, 1.8f, 0},
     {.45f, .012f, .13f, .17f, .75f, 1.f, 0},   {.55f, .03f, .09f, .13f, .9f, 1.6f, 45},
-    {.7f, .09f, 0, .1f, 1.f, 3.5f, 90},        {.5f, .03f, .1f, .13f, .7f, 1.1f, 0},
+    {.7f, .045f, 0, .1f, 1.f, 3.5f, 90},        {.5f, .03f, .1f, .13f, .7f, 1.1f, 0},
     {.35f, .03f, .012f, .07f, .9f, 2.2f, 0},   {.9f, .055f, .03f, .1f, 1.2f, 2.4f, 0},   {.4f, .012f, .025f, .08f, .9f, 1.2f, 0}};
 
 // Анатомічна система координат у мм. Точки: око зліва на екрані, око справа, ніс, рот, підборіддя
@@ -301,7 +308,8 @@ inline Maps skinMaps(const Mesh& m, const Image& detail, const Image& tex, const
                 h *= 1 + (tex_k - 1) * s.analysis;
                 h -= an.at(an.pore, uu, vv) * .025f * s.pores * s.analysis * (1 - w[LIPS]); // реальні пори
                 float tone = (detail.px[g * 3] - 128) / 127.f;
-                h += tone * .35f * s.albedo;
+                tone = .35f * std::tanh(tone / .35f);            // гасимо різкі крапки з фото
+                h += tone * .28f * s.albedo;
                 if (!hair.px.empty()) {                 // волоски випуклі; на губах не шукаємо
                     float m3[3];
                     sample(hair, {x + .5f, y + .5f}, S, m3);

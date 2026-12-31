@@ -46,8 +46,8 @@ inline bool autoPoints(const Mesh& m, const Cam& cam, V3 pts[7]) {
         }
         return out;
     };
-    pts[0] = surface(nose[0] - 45 * u, nose[1] + 38 * u);
-    pts[1] = surface(nose[0] + 45 * u, nose[1] + 38 * u);
+    pts[0] = surface(nose[0] - 45 * u, nose[1] + 28 * u);
+    pts[1] = surface(nose[0] + 45 * u, nose[1] + 28 * u);
     pts[3] = surface(nose[0], nose[1] - 33 * u);
     pts[4] = surface(nose[0], nose[1] - 68 * u);
     pts[5] = earL; pts[6] = earR;

@@ -91,7 +91,7 @@ static void exportSkin(Params p, Skin s, Face face, Hair hair, bool flipV, std::
     p.mono = true;
     worker = std::thread([=] {
         try {
-            Image hp = highPass(source, mesh, p, progress);
+            Image hp = highPass(source, mesh, detailParams(p), progress);
             Image mask = hair.on ? hairMask(source, hair) : Image{};
             Maps m = skinMaps(mesh, hp, source, face, s, p.dilation, mask, .08f * hair.height, progress);
             hp.px = {};
@@ -312,7 +312,6 @@ int main() {
                 auto out = pfd::save_file("Зберегти displacement", "displacement16.tif", {"TIFF 16 біт", "*.tif"}).result();
                 if (!out.empty()) {
                     Skin sk = skin;
-                    if (!sk.patches) sk.patches = autoPatches(mesh, source, face);
                     status = "Генерація, це довго..."; exportSkin(p, sk, face, hair, flipV, out);
                 }
             } else status = "Не вдалося знайти обличчя: поверніть модель лицем до себе";
